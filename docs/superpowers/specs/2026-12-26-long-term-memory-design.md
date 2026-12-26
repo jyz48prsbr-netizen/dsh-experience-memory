@@ -71,7 +71,7 @@
 1. 扫描 `~/.dsh/sessions/**/session.v4.jsonl.zstd`，用 `node:zlib` 多帧解压并逐行解析 JSONL；按 `sessionId + seq` 游标只处理未读事件。
 2. 读取本机 GitHub 相关记录与代码上下文：从本机钥匙串读取 GitHub 凭据，直调 `https://api.github.com/repos/<owner>/<repo>` 的 commits、issues/PR 与相关代码上下文（只读 GET，限定仓库白名单与条数上限）；同时读取本机规则/CHANGELOG/DETAIL 等文本与本机 git 记录作为离线兜底。凭据不落盘、不输出；GitHub 不可用时静默降级，不影响本地会话初始化。
 3. **离线预筛**（不耗模型 token）：按重复工具调用序列、成功 `tool/result`、失败 `tool/result` + 后续修正、用户明确规则语句、决策措辞、原理说明，抽取候选片段并去重，按出现频次与项目相关性排序，受 `initBatchTokens` 限制。
-4. **分批压缩**：用宿主 `llm.stream`（或 `/memory-init` 命令由当前 Agent 执行）按批把候选片段压缩为符合上述 schema 的条目，强制输出来源证据；每批写入前做去重合并与置信度判定，单批失败可重试且不影响已写入批次。
+4. **分批压缩**：用宿主 `llm.stream` 按批把候选片段压缩为符合上述 schema 的条目，强制输出来源证据；每批写入前做去重合并与置信度判定，单批失败可重试且不影响已写入批次。
 5. 生成 `MEMORY.md` 人可读摘要，并记录初始化完成状态与游标。
 
 ### 2. 运行时按需检索与注入
@@ -83,7 +83,7 @@
 
 ### 3. 新增、更新、去重、置信度
 - 工具：`memory_search`、`memory_add`、`memory_update`、`memory_verify`、`memory_dedupe`、`memory_status`、`memory_init`。
-- **运行时零模型调用**：观察 `tools/result` 与 `session/event` 只用纯状态机（计数器 + 模板候选），不在每轮调用 LLM，避免拖慢响应或产生模型费用；深度总结只在初始化与 `/memory-init` 执行。
+- **运行时零模型调用**：观察 `tools/result` 与 `session/event` 只用纯状态机（计数器 + 模板候选），不在每轮调用 LLM，避免拖慢响应或产生模型费用；深度总结只在初始化（`memory_init` 工具）执行。
 - **证据映射**：初始化时为带明确工具调用模式的条目写入 `toolSignature`（工具名 + 规范化参数键，忽略易变值）；运行时用「`toolSignature` 精确匹配 → `dedupeKey` / 关键词匹配」两级索引把成功结果映射到既有条目，累加 `verifiedCount`，不依赖每次调模型分类。
 - 出现工具失败后紧跟修正并最终成功，按模板生成 `lesson` 候选（默认 `probable`，待确认），不自动生成 `verified`。
 - 去重：规范化标题 + 关键词 + 正文字符 3-gram Jaccard ≥ 0.85 判为重复，合并 evidence、更新 `lastVerifiedAt`，不新建条目。
@@ -107,4 +107,4 @@
 - 插件最终包名与图标：已定稿 `dsh-experience-memory-plugin`（npm 未占用）与原创 `icon.svg`，符合工作区命名与中文五件套规则。
 - 记忆库采用 JSONL + 内存索引还是 `node:sqlite`（默认 JSONL）。
 - 是否提供 Client 设置页（第一版可只提供工具与命令，符合最小可行交付）。
-- 初始化分析由宿主 `llm.stream` 自动执行，还是由 `/memory-init` 命令手动触发（默认手动触发以避免意外模型费用，工具可一键启动）。
+- 初始化由 `memory_init` 工具手动触发，调用宿主 `llm.stream` 分批压缩（已定稿：避免意外模型费用）。

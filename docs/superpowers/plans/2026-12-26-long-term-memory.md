@@ -118,5 +118,5 @@
 - [ ] **Step 1: 语法与清单校验** — 对 `index.js` 与 `lib/*.js` 运行 `node --check`，`npm pack --dry-run` 核对清单与体积。
 - [ ] **Step 2: 真机离线预筛验证** — 对本机 `~/.dsh/sessions` 现有 14 个 `session.v4.jsonl.zstd` 运行只读预筛，记录候选数量、耗时与解析失败数，不写 profile、不调用模型。
 - [ ] **Step 3: 置信度与删会话回归** — 用临时目录模拟「跨会话成功 → verified → 删会话 → 降级 tentative + 标注」，核对注入文本标签与预算。
-- [ ] **Step 4: 交付说明** — 报告已验证项与未验证项（未安装到本机 profile、未做 GUI 目视验证），给出主人自行安装与触发 `/memory-init` 的步骤。
+- [ ] **Step 4: 交付说明** — 报告已验证项与未验证项（未安装到本机 profile、未做 GUI 目视验证），给出主人自行安装与调用 `memory_init` 工具的步骤。
 - [ ] **Step 5: Commit** 并完成自检。
