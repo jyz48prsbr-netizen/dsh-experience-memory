@@ -1,6 +1,6 @@
 {
   "name": "dsh-experience-memory-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "跨会话长期经验记忆插件：初始化压缩本机历史会话与本机 git 记录，按需检索注入，支持新增、更新、去重与置信度区分。",
   "type": "module",
   "exports": {

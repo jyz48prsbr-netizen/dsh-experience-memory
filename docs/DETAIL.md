@@ -35,6 +35,12 @@
 
 主人同意后调用 `memory_confirm_override({ proposalId, action: 'accept' })` 才覆盖，旧版本写入 `history[]`；`reject` 则保留旧条目。`pending_review` 24 小时无后续成功即惰性过期；`awaiting_owner` 提案等待主人决定。
 
+## 淡忘与归档
+
+保留度 `R = exp(-(有效年龄 / 7天)^0.8)`，有效年龄 `= 闲置天数 × (1 - importance)`；重要性按当前状态动态计算：`verified` / 约定 / 决策 / 原理 `0.95`、`lesson 0.5`、`probable workflow 0.15`、`tentative 0.1`、`disputed 0`，`memory_update` 可用 `importanceOverride` 手工保护。
+
+旧条目按 `updatedAt` 回填并给 3 天宽限；闲置 ≥3 天且 `R < 0.2` 的非验证条目移入 `archive.jsonl`（不删除，可用 `memory_restore` 恢复）。仅注入命中回春，内存每次更新、磁盘 6 小时节流；`memory_status` 显示淡忘与归档统计；`decayEnabled: false` 完全关闭淡忘。
+
 ## 验证状态
 
-58 项单元测试与离线冒烟通过；本机 9 个会话日志（4480 事件）只读预筛产出 35 个候选、0 解析错误；删会话降级、注入预算与覆盖提案回归通过。未安装到本机 profile、未做 GUI 目视验证。
+68 项单元测试与离线冒烟通过；本机 9 个会话日志（4480 事件）只读预筛产出 35 个候选、0 解析错误；删会话降级、注入预算、覆盖提案与淡忘归档回归通过。

@@ -11,6 +11,7 @@ DeepSeek Harness 跨会话长期经验记忆插件。解决「删除会话后忘
 - **维护与去重**：`memory_search`、`memory_add`、`memory_update`、`memory_verify`、`memory_dedupe`、`memory_status`、`memory_init` 工具；字符 3-gram 相似度自动合并重复条目。
 - **删会话不遗忘**：删除会话后对应证据标记失效；若条目失去全部有效证据则降级为 `tentative` 并标注「来源已删，待核实」，条目本身不删除。
 - **覆盖提案与主人确认**：既有成功流程失败 1 次、随后同签名连续成功 2 次时，生成「待主人确认覆盖」提案并每轮提示，**绝不自动改旧记忆**；主人同意后调用 `memory_confirm_override` 才覆盖，旧版本存入 `history[]`。
+- **淡忘与归档**：按「重要性屏蔽 + 使用回春」计算保留度，长期闲置且未验证的泛化流程移入 `archive.jsonl`（不删除，可用 `memory_restore` 恢复）；已验证结论与项目约定受高重要性保护；`decayEnabled: false` 可完全关闭。
 - **脱敏**：证据摘录 ≤120 字符并对密钥、token、密码、Cookie 打码；记忆库默认不纳入 git 跟踪。
 
 ## 安装与使用
@@ -21,10 +22,10 @@ DeepSeek Harness 跨会话长期经验记忆插件。解决「删除会话后忘
 
 ## 验证记录（2026-12-26，本机离线冒烟）
 
-- 58 项单元测试全通过；`node --check` 与 `pnpm pack --dry-run` 通过。
+- 68 项单元测试全通过；`node --check` 与 `pnpm pack --dry-run` 通过。
 - 只读预筛本机 `~/.dsh/sessions` 的 9 个会话日志文件、4480 条事件：产出 35 个候选（workflow 30 / decision 3 / convention 2），0 损坏帧、0 解析错误，耗时约 180ms；未写 profile、未调用模型。
 - 回归冒烟：跨会话成功累计升为 `verified` → 删除全部来源会话后降级为 `tentative` 并标注「来源已删，待核实」，条目保留且注入仍在 100 tokens 预算内。
-- 运行时注入改用 `ctx.systemPrompt.context()`（符合 DSH 0.4.0 `agent/pre-step` 契约），恒定 section 保留以保护 KV 缓存；所有写入操作落盘；全文本字段脱敏；主人可通过 `ownerConfirmedIds` 配置确认条目；覆盖提案经时序测试与 accept/reject 回归验证。
+- 运行时注入改用 `ctx.systemPrompt.context()`（符合 DSH 0.4.0 `agent/pre-step` 契约），恒定 section 保留以保护 KV 缓存；所有写入操作落盘；全文本字段脱敏；主人可通过 `ownerConfirmedIds` 配置确认条目；覆盖提案与淡忘归档均经回归验证。
 - 未验证：尚未安装到本机 profile，未做 GUI 目视验证与真实模型压缩调用。
 
 记忆库默认位于 `$DSH_HOME/storages/experience-memory/`，可在插件配置中调整目录、top-k、注入 token 上限与初始化预算。

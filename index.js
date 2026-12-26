@@ -34,6 +34,13 @@ export function apply(ctx, config = {}) {
     githubMaxPerRepo: config.githubMaxPerRepo ?? 20,
     githubAccount: config.githubAccount,
     ownerConfirmedIds: Array.isArray(config.ownerConfirmedIds) ? config.ownerConfirmedIds : [],
+    decayEnabled: config.decayEnabled !== false,
+    decayHalfLifeDays: config.decayHalfLifeDays ?? 7,
+    decayMinAgeDays: config.decayMinAgeDays ?? 3,
+    decayGraceDays: config.decayGraceDays ?? 3,
+    decayArchiveThreshold: config.decayArchiveThreshold ?? 0.2,
+    decayRejuvenationSaveHours: config.decayRejuvenationSaveHours ?? 6,
+    decaySweepIntervalHours: config.decaySweepIntervalHours ?? 24,
   }
   if (settings.ownerConfirmedIds.length) {
     let changed = false
@@ -45,6 +52,7 @@ export function apply(ctx, config = {}) {
   }
   let index = buildIndex(store.list())
   const refresh = () => { index = buildIndex(store.list()) }
+  store.applyDecay(settings)
   const capture = createCapture({ store, config: settings })
   const llm = () => ctx.get('llm', false)
   const modelSelection = () => ctx.get('agentDefaultModel', false)?.currentSelection?.() || {}
@@ -67,8 +75,11 @@ export function apply(ctx, config = {}) {
         cwd,
         topK: settings.topK,
         minConfidence: settings.minConfidence,
+        decay: settings,
       })
-      recall = buildInjection(hits, Math.max(0, settings.maxInjectTokens - proposalTokens)).messages[0]?.content || ''
+      const injected = buildInjection(hits, Math.max(0, settings.maxInjectTokens - proposalTokens))
+      recall = injected.messages[0]?.content || ''
+      store.touchAccessed(injected.injectedIds, Date.now(), settings)
     }
     return [proposalText, recall].filter(Boolean).join('\n\n')
   }
@@ -108,10 +119,11 @@ export function apply(ctx, config = {}) {
       properties: {
         id: { type: 'string' }, title: { type: 'string' }, body: { type: 'string' },
         keywords: { type: 'array', items: { type: 'string' } }, note: { type: 'string' },
+        importanceOverride: { type: 'number' },
         confidence: { type: 'string', enum: ['probable', 'tentative', 'disputed'] },
       },
       required: ['id'],
-    }, ({ id, title, body, keywords, note, confidence }) => {
+    }, ({ id, title, body, keywords, note, confidence, importanceOverride }) => {
       const cur = store.get(id)
       if (!cur) return { ok: false, reason: 'not_found' }
       const patch = {}
@@ -120,6 +132,7 @@ export function apply(ctx, config = {}) {
       if (keywords !== undefined) patch.keywords = keywords
       if (note !== undefined) patch.note = note
       if (confidence !== undefined) patch.confidence = confidence
+      if (importanceOverride !== undefined) patch.importanceOverride = importanceOverride
       const res = store.update(id, patch)
       store.save()
       refresh()
@@ -176,7 +189,19 @@ export function apply(ctx, config = {}) {
       return { before, after: store.list().length }
     }),
 
-    tool('memory_status', '查看长期记忆库统计与初始化游标状态。', { type: 'object', properties: {} }, () => store.stats()),
+    tool('memory_status', '查看长期记忆库统计、淡忘与归档状态。', { type: 'object', properties: {} }, () => {
+      const decay = store.applyDecay(settings)
+      return { ...store.stats(), lastDecay: decay }
+    }),
+
+    tool('memory_restore', '从归档中恢复一条记忆为活跃状态并回春。', {
+      type: 'object', properties: { id: { type: 'string' } }, required: ['id'],
+    }, ({ id }) => {
+      const restored = store.restore(id)
+      if (!restored) return { ok: false, reason: 'not_found' }
+      refresh()
+      return { ok: true, id: restored.id }
+    }),
 
     tool('memory_init', '按预算分批初始化历史会话与本机 GitHub 记录（会调用模型，产生 token 费用）。', {
       type: 'object',
