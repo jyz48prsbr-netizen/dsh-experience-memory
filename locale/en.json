@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Long-term Experience Memory",
+    "description": "Distills structured experience from local session history and local git records, injecting only relevant entries on demand with deduplication and confidence levels.",
+    "detail": "docs/DETAIL.md"
+  }
+}

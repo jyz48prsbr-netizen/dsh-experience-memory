@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "长期经验记忆",
+    "description": "从本机历史会话与本机 git 记录提炼结构化经验，按当前任务按需检索注入，支持去重与置信度分级。",
+    "detail": "docs/DETAIL.md"
+  }
+}
