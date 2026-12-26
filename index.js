@@ -2,12 +2,12 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { createStore } from './lib/store.js'
 import { buildIndex, retrieve } from './lib/retrieve.js'
-import { buildInjection, memorySection, preStepWithMemory } from './lib/inject.js'
+import { buildInjection, memorySection, sessionQuery } from './lib/inject.js'
 import { runInit } from './lib/init.js'
 import { createCapture } from './lib/capture.js'
 
 export const name = 'experience-memory'
-export const inject = []
+export const inject = ['systemPrompt', 'tools']
 
 const jsonOutput = {
   schema: { type: 'object' },
@@ -18,22 +18,12 @@ function tool(name, description, parameters, execute) {
   return { name, description, parameters, output: jsonOutput, execute: async (args, exec) => execute(args || {}, exec) }
 }
 
-function extractQuery(messages) {
-  const out = []
-  for (const m of messages || []) {
-    if (m?.role !== 'user') continue
-    const c = m.content
-    if (typeof c === 'string') out.push(c)
-    else if (Array.isArray(c)) for (const b of c) if (b?.type === 'text' && typeof b.text === 'string') out.push(b.text)
-  }
-  return out.join(' ').slice(-4000)
-}
-
 export function apply(ctx, config = {}) {
   const dir = config.memoryDir || path.join(homedir(), '.dsh', 'storages', 'experience-memory')
   const store = createStore(dir)
   store.load()
   const settings = {
+    enabled: config.enabled !== false,
     topK: config.topK ?? 5,
     maxInjectTokens: config.maxInjectTokens ?? 800,
     minConfidence: config.minConfidence ?? 'probable',
@@ -43,12 +33,38 @@ export function apply(ctx, config = {}) {
     githubRepos: config.githubRepos,
     githubMaxPerRepo: config.githubMaxPerRepo ?? 20,
     githubAccount: config.githubAccount,
+    ownerConfirmedIds: Array.isArray(config.ownerConfirmedIds) ? config.ownerConfirmedIds : [],
+  }
+  if (settings.ownerConfirmedIds.length) {
+    let changed = false
+    for (const id of settings.ownerConfirmedIds) {
+      const cur = store.get(id)
+      if (cur && cur.confidence !== 'verified') { store.upsert(cur, { confirmedBy: 'owner' }); changed = true }
+    }
+    if (changed) store.save()
   }
   let index = buildIndex(store.list())
   const refresh = () => { index = buildIndex(store.list()) }
   const llm = () => ctx.get('llm', false)
   const modelSelection = () => ctx.get('agentDefaultModel', false)?.currentSelection?.() || {}
-  const cwd = () => ctx.get('workingDirectory', false)?.defaultDirectory || process.cwd()
+  const cwdOf = (session) => {
+    const wd = ctx.get('workingDirectory', false)
+    const state = session ? wd?.get?.(session) : undefined
+    return state?.cwd || state?.path || wd?.defaultDirectory || process.cwd()
+  }
+
+  const recallText = (assembleContext) => {
+    if (!settings.enabled) return ''
+    const session = assembleContext?.session
+    const query = sessionQuery(session)
+    if (!query) return ''
+    const hits = retrieve(index, query, {
+      cwd: cwdOf(session),
+      topK: settings.topK,
+      minConfidence: settings.minConfidence,
+    })
+    return buildInjection(hits, settings.maxInjectTokens).messages[0]?.content || ''
+  }
 
   const tools = [
     tool('memory_search', '按关键词检索长期经验记忆，不加载全库。', {
@@ -56,7 +72,7 @@ export function apply(ctx, config = {}) {
     }, ({ query, topK }) => retrieve(index, String(query || ''), {
       topK: Number(topK) || settings.topK,
       minConfidence: settings.minConfidence,
-      cwd: cwd(),
+      cwd: cwdOf(),
     }).map(e => ({ id: e.id, kind: e.kind, title: e.title, body: e.body, confidence: e.confidence, note: e.note }))),
 
     tool('memory_add', '新增一条经验记忆；只有跨会话独立证据或主人确认才能成为 verified。', {
@@ -73,8 +89,9 @@ export function apply(ctx, config = {}) {
       const res = store.upsert({
         kind: kind || 'workflow', title, body, keywords: keywords || [],
         scope: scope || 'global', confidence: confidence || 'probable',
-        evidence: [{ origin: 'tool', sessionId: sid, seq: exec?.toolStep?.turn || 0, quote: String(title).slice(0, 120), valid: true }],
+        evidence: [{ origin: 'tool', sessionId: sid, seq: exec?.toolStep?.turn || Date.now(), quote: String(title).slice(0, 120), valid: true }],
       })
+      store.save()
       refresh()
       return { action: res.action, id: res.entry?.id, confidence: res.entry?.confidence }
     }),
@@ -90,28 +107,30 @@ export function apply(ctx, config = {}) {
     }, ({ id, title, body, keywords, note, confidence }) => {
       const cur = store.get(id)
       if (!cur) return { ok: false, reason: 'not_found' }
-      const next = { ...cur, title: title ?? cur.title, body: body ?? cur.body }
-      if (keywords) next.keywords = keywords
-      if (note !== undefined) next.note = note
-      if (confidence) next.confidence = confidence
-      const res = store.upsert(next)
+      const patch = {}
+      if (title !== undefined) patch.title = title
+      if (body !== undefined) patch.body = body
+      if (keywords !== undefined) patch.keywords = keywords
+      if (note !== undefined) patch.note = note
+      if (confidence !== undefined) patch.confidence = confidence
+      const res = store.update(id, patch)
+      store.save()
       refresh()
       return { ok: true, action: res.action, confidence: res.entry?.confidence }
     }),
 
-    tool('memory_verify', '核验入口：禁止 Agent 自确认 verified；仅接受跨会话独立证据或主人确认。', {
+    tool('memory_verify', '核验入口：禁止 Agent 自确认 verified；仅接受跨会话独立证据或主人通过 ownerConfirmedIds 配置确认。', {
       type: 'object', properties: { id: { type: 'string' }, note: { type: 'string' } }, required: ['id'],
     }, ({ id }) => {
       const cur = store.get(id)
       if (!cur) return { ok: false, reason: 'not_found' }
       const res = store.upsert(cur, { confirmedBy: 'agent' })
-      return { ok: false, reason: res.reason, currentConfidence: cur.confidence }
+      return { ok: false, reason: res.reason, currentConfidence: cur.confidence, hint: '由主人在插件配置 ownerConfirmedIds 中列出该 id 即可确认' }
     }),
 
     tool('memory_dedupe', '扫描并合并重复记忆条目。', { type: 'object', properties: {} }, () => {
       const before = store.list().length
-      const all = store.list()
-      for (const e of all) store.upsert(e)
+      for (const e of store.list()) store.upsert(e)
       store.save()
       refresh()
       return { before, after: store.list().length }
@@ -142,34 +161,29 @@ export function apply(ctx, config = {}) {
   ]
 
   ctx.effect(() => {
-    const sp = ctx.get('systemPrompt', false)
-    const dSection = sp ? sp.section(memorySection()) : () => {}
-    const toolkit = ctx.get('tools', false)
-    const dTools = toolkit ? tools.map(t => toolkit.register(t)) : []
+    const dSection = ctx.systemPrompt.section(memorySection())
+    const dContext = ctx.systemPrompt.context({
+      name: 'experience-memory-recall',
+      order: 950,
+      text: recallText,
+    })
+    const dTools = tools.map(t => ctx.tools.register(t))
     const capture = createCapture({ store, config: settings })
 
-    const dPreStep = ctx.on('agent/pre-step', async (payload, next) => {
-      const decision = await next()
-      if (config.enabled === false) return decision
-      const query = extractQuery(payload?.messages)
-      if (!query) return decision
-      const hits = retrieve(index, query, {
-        cwd: cwd(),
-        topK: settings.topK,
-        minConfidence: settings.minConfidence,
+    const dResult = settings.autoCapture && settings.enabled
+      ? ctx.on('tools/result', (exec, result) => {
+        const r = capture.onToolResult(exec, result)
+        if (r.action !== 'ignored') refresh()
       })
-      return preStepWithMemory(decision, hits, settings.maxInjectTokens)
-    })
-
-    const dResult = settings.autoCapture
-      ? ctx.on('tools/result', (exec, result) => { capture.onToolResult(exec, result); refresh() })
       : () => {}
-    const dDelete = ctx.on('workspace/session-deleted', (request) => { capture.onSessionDeleted(request); refresh() })
+    const dDelete = ctx.on('workspace/session-deleted', (request) => {
+      if (capture.onSessionDeleted(request) > 0) refresh()
+    })
 
     return () => {
       dSection()
+      dContext()
       for (const d of dTools) d()
-      dPreStep()
       dResult()
       dDelete()
     }

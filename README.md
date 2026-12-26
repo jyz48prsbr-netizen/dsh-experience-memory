@@ -18,9 +18,10 @@ DeepSeek Harness 跨会话长期经验记忆插件。解决「删除会话后忘
 
 ## 验证记录（2026-12-26，本机离线冒烟）
 
-- 39 项单元测试全通过；`node --check` 与 `pnpm pack --dry-run` 通过。
-- 只读预筛本机 `~/.dsh/sessions` 的 8 个会话日志文件、3743 条事件：产出 31 个候选（workflow 26 / decision 3 / convention 2），0 损坏帧、0 解析错误，耗时约 150ms；未写 profile、未调用模型。
+- 50 项单元测试全通过；`node --check` 与 `pnpm pack --dry-run` 通过。
+- 只读预筛本机 `~/.dsh/sessions` 的 9 个会话日志文件、4480 条事件：产出 35 个候选（workflow 30 / decision 3 / convention 2），0 损坏帧、0 解析错误，耗时约 180ms；未写 profile、未调用模型。
 - 回归冒烟：跨会话成功累计升为 `verified` → 删除全部来源会话后降级为 `tentative` 并标注「来源已删，待核实」，条目保留且注入仍在 100 tokens 预算内。
+- 运行时注入改用 `ctx.systemPrompt.context()`（符合 DSH 0.4.0 `agent/pre-step` 契约），恒定 section 保留以保护 KV 缓存；所有写入操作落盘；全文本字段脱敏；主人可通过 `ownerConfirmedIds` 配置确认条目。
 - 未验证：尚未安装到本机 profile，未做 GUI 目视验证与真实模型压缩调用。
 
 记忆库默认位于 `$DSH_HOME/storages/experience-memory/`，可在插件配置中调整目录、top-k、注入 token 上限与初始化预算。
