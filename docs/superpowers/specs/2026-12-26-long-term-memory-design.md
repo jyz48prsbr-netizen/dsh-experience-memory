@@ -7,7 +7,7 @@
 ## 目标 / 非目标 / 反目标
 
 **目标**
-1. 初始化一次性通读本机全部历史会话，并读取本机 GitHub 相关记录与代码上下文（仅本机 git 仓库与本地文件，不访问外部网络/API），压缩为结构化记忆。
+1. 初始化一次性通读本机全部历史会话，并**用本机钥匙串的 GitHub 凭据直调 GitHub API** 读取相关仓库记录与代码上下文（commits、issues/PR 等，辅以本机 git 记录），压缩为结构化记忆。
 2. 五类条目：高频成功流程、失败教训、项目约定、决策原因、底层原理。
 3. 后续会话按需检索最相关记忆（默认 top-k、token 上限），不把全库塞进提示词。
 4. 支持新增经验、更新、去重、置信度区分；优先采用已验证结论，明确标注不确定信息。
@@ -27,7 +27,7 @@
 - 运行 DSH `0.4.0-alpha.1`（官方已发布 `0.4.0-alpha.2`）；Node `24.22.3`，`node:zlib` 自带 `zstdDecompressSync` / `createZstdDecompress`，可直接解压 `session.v4.jsonl.zstd`。
 - 本机历史会话位于 `~/.dsh/sessions/<workspace>/<session-id>/session.v4.jsonl.zstd`，多帧 zstd 压缩 JSONL；事件含 `user/message`、`assistant/message`、`tool/call`、`tool/result`、`turn/end` 等。
 - 已核实的扩展点：`ctx.systemPrompt.section()` / `context()`、`ctx.tools.register()`、`agent/pre-step`（waterfall）、`tools/result`（emit）、`session/event`（emit）、`workspace/session-deleted`（parallel）、`ctx.get('llm')?.stream()`、`ctx.get('agentDefaultModel')?.currentSelection()`。
-- 零外部渠道：初始化与运行期只读本机文件与本机 git 记录。
+- 唯一外部渠道：本机 GitHub 凭据直调 GitHub API（只读）；其他外部渠道（网页搜索、镜像站、其他 API）一律禁止。凭据只在进程内存中用于请求头，不落盘、不写入记忆库、不出现在日志；仓库范围由 Config 白名单或本机 git remote 推断。
 - 本机 `dsh-mnemon` 目录当前不在 profile 中；本插件独立实现，不依赖它。
 
 ## 实现路线（Approaches）
@@ -69,7 +69,7 @@
 
 ### 1. 初始化（一次性 + 增量）
 1. 扫描 `~/.dsh/sessions/**/session.v4.jsonl.zstd`，用 `node:zlib` 多帧解压并逐行解析 JSONL；按 `sessionId + seq` 游标只处理未读事件。
-2. 读取本机 GitHub 相关记录与代码上下文：工作区 `/Users/beast/DeepSeek Harness` 下各 git 仓库的 `git log`（提交说明、改动路径、变更规模）、本机规则/CHANGELOG/DETAIL 等文本；不调用任何外部 API。
+2. 读取本机 GitHub 相关记录与代码上下文：从本机钥匙串读取 GitHub 凭据，直调 `https://api.github.com/repos/<owner>/<repo>` 的 commits、issues/PR 与相关代码上下文（只读 GET，限定仓库白名单与条数上限）；同时读取本机规则/CHANGELOG/DETAIL 等文本与本机 git 记录作为离线兜底。凭据不落盘、不输出；GitHub 不可用时静默降级，不影响本地会话初始化。
 3. **离线预筛**（不耗模型 token）：按重复工具调用序列、成功 `tool/result`、失败 `tool/result` + 后续修正、用户明确规则语句、决策措辞、原理说明，抽取候选片段并去重，按出现频次与项目相关性排序，受 `initBatchTokens` 限制。
 4. **分批压缩**：用宿主 `llm.stream`（或 `/memory-init` 命令由当前 Agent 执行）按批把候选片段压缩为符合上述 schema 的条目，强制输出来源证据；每批写入前做去重合并与置信度判定，单批失败可重试且不影响已写入批次。
 5. 生成 `MEMORY.md` 人可读摘要，并记录初始化完成状态与游标。
@@ -92,7 +92,7 @@
 - `workspace/session-deleted`：把引用被删会话的证据标为 `valid: false`；若条目因此**不再有任何有效证据**，降级为 `tentative` 并标注「来源已删，待核实」，**不删除条目本身**（保守策略，已定稿）；仍有其他有效证据的条目维持原置信度。
 
 ### 4. 配置（Config）
-`enabled`、`memoryDir`、`topK`（默认 5）、`maxInjectTokens`（默认 800）、`minConfidence`（默认 `probable`，软偏好）、`initBatchTokens`（默认 4000）、`initTotalTokenBudget`（默认 60000，达上限即停止并保存游标，本次标记为「部分完成，可续跑」）、`autoCapture`（默认 true，仅零 token 状态机）、`峰时抑制窗口`（可选，仅影响初始化）。
+`enabled`、`memoryDir`、`topK`（默认 5）、`maxInjectTokens`（默认 800）、`minConfidence`（默认 `probable`，软偏好）、`initBatchTokens`（默认 4000）、`initTotalTokenBudget`（默认 60000，达上限即停止并保存游标，本次标记为「部分完成，可续跑」）、`autoCapture`（默认 true，仅零 token 状态机）、`githubRepos`（可选白名单，默认由本机 git remote 推断）、`githubMaxPerRepo`（默认 20）、`峰时抑制窗口`（可选，仅影响初始化）。
 
 ## 验收标准
 
