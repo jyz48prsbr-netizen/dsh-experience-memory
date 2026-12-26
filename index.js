@@ -2,7 +2,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { createStore } from './lib/store.js'
 import { buildIndex, retrieve } from './lib/retrieve.js'
-import { buildInjection, memorySection, sessionQuery } from './lib/inject.js'
+import { buildInjection, memorySection, renderProposals, sessionQuery } from './lib/inject.js'
 import { runInit } from './lib/init.js'
 import { createCapture } from './lib/capture.js'
 
@@ -45,6 +45,7 @@ export function apply(ctx, config = {}) {
   }
   let index = buildIndex(store.list())
   const refresh = () => { index = buildIndex(store.list()) }
+  const capture = createCapture({ store, config: settings })
   const llm = () => ctx.get('llm', false)
   const modelSelection = () => ctx.get('agentDefaultModel', false)?.currentSelection?.() || {}
   const cwdOf = (session) => {
@@ -56,14 +57,20 @@ export function apply(ctx, config = {}) {
   const recallText = (assembleContext) => {
     if (!settings.enabled) return ''
     const session = assembleContext?.session
+    const cwd = cwdOf(session)
+    const proposalBudget = Math.min(200, settings.maxInjectTokens)
+    const { text: proposalText, tokens: proposalTokens } = renderProposals(capture.pendingProposals(cwd), proposalBudget)
     const query = sessionQuery(session)
-    if (!query) return ''
-    const hits = retrieve(index, query, {
-      cwd: cwdOf(session),
-      topK: settings.topK,
-      minConfidence: settings.minConfidence,
-    })
-    return buildInjection(hits, settings.maxInjectTokens).messages[0]?.content || ''
+    let recall = ''
+    if (query) {
+      const hits = retrieve(index, query, {
+        cwd,
+        topK: settings.topK,
+        minConfidence: settings.minConfidence,
+      })
+      recall = buildInjection(hits, Math.max(0, settings.maxInjectTokens - proposalTokens)).messages[0]?.content || ''
+    }
+    return [proposalText, recall].filter(Boolean).join('\n\n')
   }
 
   const tools = [
@@ -128,6 +135,39 @@ export function apply(ctx, config = {}) {
       return { ok: false, reason: res.reason, currentConfidence: cur.confidence, hint: '由主人在插件配置 ownerConfirmedIds 中列出该 id 即可确认' }
     }),
 
+    tool('memory_confirm_override', '仅在主人明确同意后调用：按提案 id 接受或拒绝覆盖既有记忆。', {
+      type: 'object',
+      properties: { proposalId: { type: 'string' }, action: { type: 'string', enum: ['accept', 'reject'] } },
+      required: ['proposalId', 'action'],
+    }, ({ proposalId, action }) => {
+      const target = store.list().find(e => e.overrideProposal?.id === proposalId && e.overrideProposal.state === 'awaiting_owner')
+      if (!target) return { ok: false, reason: 'proposal_not_found' }
+      const proposal = target.overrideProposal
+      if (action === 'accept') {
+        target.history = [...(target.history || []), {
+          title: target.title, body: target.body, confidence: target.confidence,
+          updatedAt: target.updatedAt, reason: '覆盖提案确认',
+        }]
+        const seen = new Set(target.evidence.map(x => `${x.origin}|${x.sessionId}|${x.seq}|${x.quote}`))
+        for (const ev of proposal.evidence || []) {
+          const key = `${ev.origin}|${ev.sessionId}|${ev.seq}|${ev.quote}`
+          if (!seen.has(key)) { target.evidence.push(ev); seen.add(key) }
+        }
+        target.title = proposal.proposedTitle || target.title
+        target.body = proposal.proposedBody || target.body
+        target.dedupeKey = target.title
+        const sessions = new Set(target.evidence.filter(x => x.valid).map(x => x.sessionId).filter(Boolean))
+        target.verifiedCount = sessions.size
+        target.confidence = sessions.size >= 2 ? 'verified' : 'probable'
+        target.updatedAt = Date.now()
+      }
+      delete target.review
+      delete target.overrideProposal
+      store.save()
+      refresh()
+      return { ok: true, action, id: target.id }
+    }),
+
     tool('memory_dedupe', '扫描并合并重复记忆条目。', { type: 'object', properties: {} }, () => {
       const before = store.list().length
       for (const e of store.list()) store.upsert(e)
@@ -168,7 +208,6 @@ export function apply(ctx, config = {}) {
       text: recallText,
     })
     const dTools = tools.map(t => ctx.tools.register(t))
-    const capture = createCapture({ store, config: settings })
 
     const dResult = settings.autoCapture && settings.enabled
       ? ctx.on('tools/result', (exec, result) => {

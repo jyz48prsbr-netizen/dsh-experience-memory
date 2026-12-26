@@ -29,6 +29,12 @@
 
 检索结果通过 `ctx.systemPrompt.context()` 按需注入，固定 `ctx.systemPrompt.section()` 仅放恒定导引文本以维持 KV 缓存。
 
+## 覆盖提案
+
+既有 `workflow` 记忆（带 `toolSignature`）失败 1 次后进入「待复核」，同签名连续成功 2 次生成 `awaiting_owner` 提案并每轮提示，**旧条目的标题、正文与置信度保持不变**。提案正文由旧正文 + 失败/成功证据摘要按模板生成，不调用模型、不臆造新规则。
+
+主人同意后调用 `memory_confirm_override({ proposalId, action: 'accept' })` 才覆盖，旧版本写入 `history[]`；`reject` 则保留旧条目。`pending_review` 24 小时无后续成功即惰性过期；`awaiting_owner` 提案等待主人决定。
+
 ## 验证状态
 
-50 项单元测试与离线冒烟通过；本机 9 个会话日志（4480 事件）只读预筛产出 35 个候选、0 解析错误；删会话降级与注入预算回归通过。未安装到本机 profile、未做 GUI 目视验证。
+58 项单元测试与离线冒烟通过；本机 9 个会话日志（4480 事件）只读预筛产出 35 个候选、0 解析错误；删会话降级、注入预算与覆盖提案回归通过。未安装到本机 profile、未做 GUI 目视验证。
